@@ -80,6 +80,10 @@ switch ($action) {
         if ($method === 'POST') handleLogin();
         break;
 
+    case 'recover_account':
+        if ($method === 'POST') handleRecoverAccount();
+        break;
+
     case 'logout':
         if ($method === 'POST' || $method === 'GET') handleLogout();
         break;
@@ -256,6 +260,63 @@ function handleLogin(): void {
         }
     } catch (\Exception $e) {
         Errors::databaseError("Error interno de autenticación: " . $e->getMessage());
+    }
+}
+
+function handleRecoverAccount(): void {
+    $input = json_decode(file_get_contents("php://input"), true);
+    if (!is_array($input)) Errors::badRequest("Formato JSON inválido.");
+
+    $username = ValueValidation::validateString($input['username'] ?? '', 1, 50);
+    $email = ValueValidation::validateEmail($input['email'] ?? '');
+    $newPassword = ValueValidation::validateString($input['new_password'] ?? '', 4, 255);
+    $confirmPassword = $input['confirm_password'] ?? null;
+
+    if (!$username || !$email) {
+        Errors::badRequest("El nombre de usuario y un correo electrónico válido son obligatorios.");
+    }
+
+    if (!$newPassword) {
+        Errors::badRequest("La nueva contraseña debe tener al menos 4 caracteres.");
+    }
+
+    if ($confirmPassword !== null && (!is_string($confirmPassword) || $newPassword !== trim($confirmPassword))) {
+        Errors::badRequest("Las contraseñas no coinciden.");
+    }
+
+    try {
+        $db = (new Connection())->getConnection();
+        $stmt = $db->prepare("SELECT user_id, username, email FROM USERS WHERE LOWER(username) = LOWER(:username) AND LOWER(email) = LOWER(:email) LIMIT 1");
+        $stmt->execute([
+            ':username' => $username,
+            ':email' => $email
+        ]);
+        $user = $stmt->fetch();
+
+        if (!$user) {
+            Errors::notFound("No se encontró ninguna cuenta que coincida con ese usuario y correo electrónico.");
+        }
+
+        $passwordHash = password_hash($newPassword, PASSWORD_DEFAULT);
+        $updStmt = $db->prepare("UPDATE USERS SET password_hash = :password_hash WHERE user_id = :user_id");
+        $updStmt->execute([
+            ':password_hash' => $passwordHash,
+            ':user_id' => (int)$user['user_id']
+        ]);
+
+        http_response_code(200);
+        echo json_encode([
+            "ok" => true,
+            "mensaje" => "Contraseña actualizada exitosamente. Ya puedes iniciar sesión.",
+            "user" => [
+                "user_id" => (int)$user['user_id'],
+                "username" => $user['username'],
+                "email" => $user['email']
+            ]
+        ]);
+        exit;
+    } catch (\Exception $e) {
+        Errors::databaseError("Error al recuperar la cuenta: " . $e->getMessage());
     }
 }
 
@@ -475,7 +536,14 @@ function handleReportMetrics(): void {
     }
 
     $optionalInts = [];
-    foreach (['cpu_cores_logical', 'cpu_cores_physical', 'uptime_seconds'] as $field) {
+    foreach ([
+        'cpu_cores_logical',
+        'cpu_cores_physical',
+        'uptime_seconds',
+        'process_count',
+        'thread_count',
+        'net_link_speed_mbps'
+    ] as $field) {
         if (array_key_exists($field, $input) && $input[$field] !== null) {
             $validated = ValueValidation::validateNonNegativeInt($input[$field]);
             if ($validated === null) {
@@ -488,7 +556,24 @@ function handleReportMetrics(): void {
     }
 
     $optionalFloats = [];
-    foreach (['ram_total_mb', 'ram_free_mb', 'disk_total_gb', 'disk_used_gb', 'disk_free_gb'] as $field) {
+    foreach ([
+        'ram_total_mb',
+        'ram_free_mb',
+        'ram_committed_mb',
+        'ram_commit_limit_mb',
+        'ram_cached_mb',
+        'disk_total_gb',
+        'disk_used_gb',
+        'disk_free_gb',
+        'cpu_freq_ghz',
+        'disk_read_kbps',
+        'disk_write_kbps',
+        'net_sent_kbps',
+        'net_recv_kbps',
+        'gpu_vram_total_mb',
+        'gpu_vram_used_mb',
+        'gpu_temp_c'
+    ] as $field) {
         if (array_key_exists($field, $input) && $input[$field] !== null) {
             $validated = ValueValidation::validateNonNegativeFloat($input[$field]);
             if ($validated === null) {
@@ -497,6 +582,31 @@ function handleReportMetrics(): void {
             $optionalFloats[$field] = $validated;
         } else {
             $optionalFloats[$field] = null;
+        }
+    }
+
+    $gpuUsagePct = null;
+    if (array_key_exists('gpu_usage_pct', $input) && $input['gpu_usage_pct'] !== null) {
+        $gpuUsagePct = ValueValidation::validatePercentage($input['gpu_usage_pct']);
+        if ($gpuUsagePct === null) {
+            Errors::badRequest("Campo porcentaje inválido: gpu_usage_pct.");
+        }
+    }
+
+    $optionalStrings = [];
+    foreach ([
+        'net_interface_name' => 100,
+        'gpu_name' => 120,
+        'gpu_driver_version' => 60
+    ] as $field => $maxLen) {
+        if (array_key_exists($field, $input) && $input[$field] !== null) {
+            if (!is_string($input[$field])) {
+                Errors::badRequest("Campo de texto inválido: {$field}.");
+            }
+            $trimmed = trim($input[$field]);
+            $optionalStrings[$field] = $trimmed !== '' ? substr($trimmed, 0, $maxLen) : null;
+        } else {
+            $optionalStrings[$field] = null;
         }
     }
 
@@ -522,13 +632,25 @@ function handleReportMetrics(): void {
         $insertSql = "
             INSERT INTO METRICS (
                 host_id, cpu_usage_pct, cpu_cores_logical, cpu_cores_physical,
+                cpu_freq_ghz, process_count, thread_count,
                 ram_total_mb, ram_used_mb, ram_free_mb, ram_usage_pct,
+                ram_committed_mb, ram_commit_limit_mb, ram_cached_mb,
                 disk_total_gb, disk_used_gb, disk_free_gb, disk_usage_pct,
+                disk_read_kbps, disk_write_kbps,
+                net_interface_name, net_sent_kbps, net_recv_kbps, net_link_speed_mbps,
+                gpu_name, gpu_usage_pct, gpu_vram_total_mb, gpu_vram_used_mb,
+                gpu_temp_c, gpu_driver_version,
                 uptime_seconds
             ) VALUES (
                 :host_id, :cpu, :cores_log, :cores_phys,
+                :cpu_freq_ghz, :process_count, :thread_count,
                 :ram_total, :ram_mb, :ram_free, :ram_pct,
+                :ram_committed_mb, :ram_commit_limit_mb, :ram_cached_mb,
                 :disk_total, :disk_used, :disk_free, :disk_pct,
+                :disk_read_kbps, :disk_write_kbps,
+                :net_interface_name, :net_sent_kbps, :net_recv_kbps, :net_link_speed_mbps,
+                :gpu_name, :gpu_usage_pct, :gpu_vram_total_mb, :gpu_vram_used_mb,
+                :gpu_temp_c, :gpu_driver_version,
                 :uptime
             )
         ";
@@ -537,14 +659,32 @@ function handleReportMetrics(): void {
             ':cpu' => $cpuPct,
             ':cores_log' => $optionalInts['cpu_cores_logical'],
             ':cores_phys' => $optionalInts['cpu_cores_physical'],
+            ':cpu_freq_ghz' => $optionalFloats['cpu_freq_ghz'],
+            ':process_count' => $optionalInts['process_count'],
+            ':thread_count' => $optionalInts['thread_count'],
             ':ram_total' => $optionalFloats['ram_total_mb'],
             ':ram_mb' => $ramUsedMb,
             ':ram_free' => $optionalFloats['ram_free_mb'],
             ':ram_pct' => $ramPct,
+            ':ram_committed_mb' => $optionalFloats['ram_committed_mb'],
+            ':ram_commit_limit_mb' => $optionalFloats['ram_commit_limit_mb'],
+            ':ram_cached_mb' => $optionalFloats['ram_cached_mb'],
             ':disk_total' => $optionalFloats['disk_total_gb'],
             ':disk_used' => $optionalFloats['disk_used_gb'],
             ':disk_free' => $optionalFloats['disk_free_gb'],
             ':disk_pct' => $diskPct,
+            ':disk_read_kbps' => $optionalFloats['disk_read_kbps'],
+            ':disk_write_kbps' => $optionalFloats['disk_write_kbps'],
+            ':net_interface_name' => $optionalStrings['net_interface_name'],
+            ':net_sent_kbps' => $optionalFloats['net_sent_kbps'],
+            ':net_recv_kbps' => $optionalFloats['net_recv_kbps'],
+            ':net_link_speed_mbps' => $optionalInts['net_link_speed_mbps'],
+            ':gpu_name' => $optionalStrings['gpu_name'],
+            ':gpu_usage_pct' => $gpuUsagePct,
+            ':gpu_vram_total_mb' => $optionalFloats['gpu_vram_total_mb'],
+            ':gpu_vram_used_mb' => $optionalFloats['gpu_vram_used_mb'],
+            ':gpu_temp_c' => $optionalFloats['gpu_temp_c'],
+            ':gpu_driver_version' => $optionalStrings['gpu_driver_version'],
             ':uptime' => $optionalInts['uptime_seconds']
         ];
 
@@ -640,14 +780,32 @@ function handleGetMetrics(): void {
                 m.cpu_usage_pct,
                 m.cpu_cores_logical,
                 m.cpu_cores_physical,
+                m.cpu_freq_ghz,
+                m.process_count,
+                m.thread_count,
                 m.ram_total_mb,
                 m.ram_used_mb,
                 m.ram_free_mb,
                 m.ram_usage_pct,
+                m.ram_committed_mb,
+                m.ram_commit_limit_mb,
+                m.ram_cached_mb,
                 m.disk_total_gb,
                 m.disk_used_gb,
                 m.disk_free_gb,
                 m.disk_usage_pct,
+                m.disk_read_kbps,
+                m.disk_write_kbps,
+                m.net_interface_name,
+                m.net_sent_kbps,
+                m.net_recv_kbps,
+                m.net_link_speed_mbps,
+                m.gpu_name,
+                m.gpu_usage_pct,
+                m.gpu_vram_total_mb,
+                m.gpu_vram_used_mb,
+                m.gpu_temp_c,
+                m.gpu_driver_version,
                 m.uptime_seconds,
                 m.measured_at,
                 h.hostname,
@@ -691,14 +849,32 @@ function handleGetMetrics(): void {
             "cpu_usage_pct" => (float)$row['cpu_usage_pct'],
             "cpu_cores_logical" => $row['cpu_cores_logical'] !== null ? (int)$row['cpu_cores_logical'] : null,
             "cpu_cores_physical" => $row['cpu_cores_physical'] !== null ? (int)$row['cpu_cores_physical'] : null,
+            "cpu_freq_ghz" => $row['cpu_freq_ghz'] !== null ? (float)$row['cpu_freq_ghz'] : null,
+            "process_count" => $row['process_count'] !== null ? (int)$row['process_count'] : null,
+            "thread_count" => $row['thread_count'] !== null ? (int)$row['thread_count'] : null,
             "ram_total_mb" => $row['ram_total_mb'] !== null ? (float)$row['ram_total_mb'] : null,
             "ram_used_mb" => (float)$row['ram_used_mb'],
             "ram_free_mb" => $row['ram_free_mb'] !== null ? (float)$row['ram_free_mb'] : null,
             "ram_usage_pct" => (float)$row['ram_usage_pct'],
+            "ram_committed_mb" => $row['ram_committed_mb'] !== null ? (float)$row['ram_committed_mb'] : null,
+            "ram_commit_limit_mb" => $row['ram_commit_limit_mb'] !== null ? (float)$row['ram_commit_limit_mb'] : null,
+            "ram_cached_mb" => $row['ram_cached_mb'] !== null ? (float)$row['ram_cached_mb'] : null,
             "disk_total_gb" => $row['disk_total_gb'] !== null ? (float)$row['disk_total_gb'] : null,
             "disk_used_gb" => $row['disk_used_gb'] !== null ? (float)$row['disk_used_gb'] : null,
             "disk_free_gb" => $row['disk_free_gb'] !== null ? (float)$row['disk_free_gb'] : null,
             "disk_usage_pct" => (float)$row['disk_usage_pct'],
+            "disk_read_kbps" => $row['disk_read_kbps'] !== null ? (float)$row['disk_read_kbps'] : null,
+            "disk_write_kbps" => $row['disk_write_kbps'] !== null ? (float)$row['disk_write_kbps'] : null,
+            "net_interface_name" => $row['net_interface_name'] ?? null,
+            "net_sent_kbps" => $row['net_sent_kbps'] !== null ? (float)$row['net_sent_kbps'] : null,
+            "net_recv_kbps" => $row['net_recv_kbps'] !== null ? (float)$row['net_recv_kbps'] : null,
+            "net_link_speed_mbps" => $row['net_link_speed_mbps'] !== null ? (int)$row['net_link_speed_mbps'] : null,
+            "gpu_name" => $row['gpu_name'] ?? null,
+            "gpu_usage_pct" => $row['gpu_usage_pct'] !== null ? (float)$row['gpu_usage_pct'] : null,
+            "gpu_vram_total_mb" => $row['gpu_vram_total_mb'] !== null ? (float)$row['gpu_vram_total_mb'] : null,
+            "gpu_vram_used_mb" => $row['gpu_vram_used_mb'] !== null ? (float)$row['gpu_vram_used_mb'] : null,
+            "gpu_temp_c" => $row['gpu_temp_c'] !== null ? (float)$row['gpu_temp_c'] : null,
+            "gpu_driver_version" => $row['gpu_driver_version'] ?? null,
             "uptime_seconds" => $row['uptime_seconds'] !== null ? (int)$row['uptime_seconds'] : null,
             "measured_at" => $row['measured_at'],
             "hostname" => $row['hostname'],

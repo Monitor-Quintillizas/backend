@@ -52,6 +52,7 @@ Todos los endpoints se consumen a través del enrutador central `http://localhos
 | :--- | :---: | :--- | :---: | :---: | :--- |
 | `login` | `POST` | `{"username": "admin", "password": "..."}` | Pública | `200 OK` | Valida credenciales e inicia sesión entregando token y rol. |
 | `register` | `POST` | `{"username": "...", "email": "...", "password": "..."}` | Pública | `201 Created` | Registra una nueva cuenta de operador en la base de datos. |
+| `recover_account` | `POST` | `{"username": "...", "email": "...", "new_password": "...", "confirm_password": "..."}` | Pública | `200 OK` | Verifica usuario y correo registrado para restablecer la contraseña de la cuenta. |
 | `logout` | `GET/POST` | Ninguno | Requerida | `200 OK` | Invalida y destruye la sesión activa del usuario. |
 | `check_session` | `GET` | Ninguno | Requerida | `200 OK` | Verifica la validez y expiración del token de sesión. |
 | `report_metrics` | `POST` | JSON con `hostname`, `cpu_usage_pct`, `ram_used_mb`, `ram_usage_pct`, `disk_usage_pct`, etc. | Cabecera `X-Agent-Key` | `200 OK` | Registra/actualiza el host, guarda la lectura en `METRICS` y evalúa `THRESHOLDS` para crear `ALERTS`. |
@@ -129,14 +130,32 @@ El agente se puede ejecutar en cualquier equipo (Windows, Linux, VM o contenedor
   "cpu_usage_pct": 24.5,
   "cpu_cores_logical": 16,
   "cpu_cores_physical": 8,
+  "cpu_freq_ghz": 3.4,
+  "process_count": 210,
+  "thread_count": 3250,
   "ram_total_mb": 16384.0,
   "ram_used_mb": 8192.5,
   "ram_free_mb": 8191.5,
   "ram_usage_pct": 50.0,
+  "ram_committed_mb": 11200.0,
+  "ram_commit_limit_mb": 20480.0,
+  "ram_cached_mb": 4200.0,
   "disk_total_gb": 476.94,
   "disk_used_gb": 210.3,
   "disk_free_gb": 266.64,
   "disk_usage_pct": 44.1,
+  "disk_read_kbps": 12.5,
+  "disk_write_kbps": 84.2,
+  "net_interface_name": "Wi-Fi",
+  "net_sent_kbps": 45.2,
+  "net_recv_kbps": 180.4,
+  "net_link_speed_mbps": 1200,
+  "gpu_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "gpu_usage_pct": 12.0,
+  "gpu_vram_total_mb": 8188.0,
+  "gpu_vram_used_mb": 1024.0,
+  "gpu_temp_c": 46.5,
+  "gpu_driver_version": "621.24",
   "uptime_seconds": 3620
 }
 ```
@@ -144,7 +163,7 @@ El agente se puede ejecutar en cualquier equipo (Windows, Linux, VM o contenedor
   - `hostname`: texto no vacío (1 a 100 caracteres).
   - `cpu_usage_pct`, `ram_usage_pct`, `disk_usage_pct`: números entre `0` y `100`.
   - `ram_used_mb`: número mayor o igual a `0`.
-  - Los campos de especificaciones (`cpu_cores_*`, `ram_total_mb`, `ram_free_mb`, `disk_*_gb`, `uptime_seconds`) y `os_name` son opcionales; si se envían deben ser valores válidos no negativos.
+  - Los campos de especificaciones (`cpu_cores_*`, `cpu_freq_ghz`, `process_count`, `thread_count`, `ram_*_mb`, `disk_*_gb`, `disk_*_kbps`, `net_*`, `gpu_*`, `uptime_seconds`) y `os_name` son opcionales; si se envían deben ser valores válidos no negativos (`gpu_usage_pct` entre `0` y `100`).
 
 ### Respuestas de `report_metrics`:
 - **`200 OK`** (lectura guardada, host creado/actualizado y umbrales evaluados):
